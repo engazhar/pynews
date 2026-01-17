@@ -1,9 +1,11 @@
-# app.py
 import os
 from flask import Flask, request, jsonify
-from models import db, bcrypt, User, ApiKey
+import trafilatura
+from models import db, bcrypt, User, ApiKey, NewsArticle
 from news_service import get_news_by_language, is_date_valid
-from article_service import save_articles, get_articles_from_db
+from article_service import save_articles, get_articles_from_db, normalize_url
+from newspaper import Article
+import logging
 from dotenv import load_dotenv
 
 load_dotenv()
@@ -98,6 +100,65 @@ def news():
     save_articles(fresh_articles)
 
     return jsonify({"total": len(fresh_articles), "articles": fresh_articles, "source": "fresh"})
+
+
+# Optional: reduce newspaper logs
+logging.getLogger("newspaper").setLevel(logging.WARNING)
+
+@app.route('/article', methods=['GET'])
+def get_article_content():
+    user = authenticate_api_key()
+    if not user:
+        return jsonify({"error": "Unauthorized"}), 401
+
+    raw_url = request.args.get('url')
+    if not raw_url:
+        return jsonify({"error": "Missing 'url' parameter"}), 400
+
+    url = normalize_url(raw_url)  # ← ADD THIS LINE
+
+    saved_article = NewsArticle.query.filter_by(url=url).first()
+    if not saved_article:
+        return jsonify({"error": "Article not found in your feed"}), 404
+
+    try:
+        # Fetch and parse full content
+        article = Article(url)
+        article.download()
+        article.parse()
+        if not article.text:
+            downloaded = trafilatura.fetch_url(url)
+            # Extract clean text + metadata
+            content = trafilatura.extract(
+                downloaded,
+                include_comments=False,
+                include_tables=False,
+                no_fallback=False,
+                favor_precision=True  # Better for non-English
+            )
+            if not content:
+                return jsonify({"error": "Could not extract article content"}), 500
+            return jsonify({
+                "title": saved_article.title,
+                "text": content,
+                "source_url": url,
+                "language": saved_article.language,
+                "publish_date": saved_article.published_at,
+                "image": article.top_image  # trafilatura doesn't reliably extract images
+            })
+        else:
+            return jsonify({
+                "title": article.title,
+                "text": article.text,          # Full clean article body
+                "authors": article.authors,
+                "publish_date": article.publish_date.isoformat() if article.publish_date else saved_article.published_at,
+                "source_url": url,
+                "language": saved_article.language,
+                "image": article.top_image
+            })
+    except Exception as e:
+        print(f"Article extraction failed for {url}: {e}")
+        return jsonify({"error": "Could not fetch article content"}), 500
 
 @app.route('/', methods=['GET'])
 def home():
