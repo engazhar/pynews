@@ -3,6 +3,7 @@ import os
 from flask import Flask, request, jsonify
 from models import db, bcrypt, User, ApiKey
 from news_service import get_news_by_language, is_date_valid
+from article_service import save_articles, get_articles_from_db
 from dotenv import load_dotenv
 
 load_dotenv()
@@ -67,25 +68,36 @@ def generate_api_key():
         return jsonify({"api_key": new_key.key})
     return jsonify({"error": "Invalid credentials"}), 401
 
+
 @app.route('/news', methods=['GET'])
 def news():
     user = authenticate_api_key()
     if not user:
-        return jsonify({"error": "Unauthorized. Provide valid API key in Authorization header."}), 401
+        return jsonify({"error": "Unauthorized..."}), 401
 
-    lang = request.args.get('lang', 'en')  # default: English
+    lang = request.args.get('lang', 'en')
     if lang not in ['en', 'ur']:
-        return jsonify({"error": "Unsupported language. Use 'en' or 'ur'."}), 400
+        return jsonify({"error": "Use 'en' or 'ur'"}), 400
 
     query = request.args.get('q', '')
     from_date = request.args.get('from', '')
 
-    # Validate date format
-    if from_date and not is_date_valid(from_date):  # You can move is_date_valid to app.py or keep it here
-        return jsonify({"error": "Invalid date format. Use YYYY-MM-DD."}), 400
+    if from_date and not is_date_valid(from_date):
+        return jsonify({"error": "Invalid date. Use YYYY-MM-DD."}), 400
 
-    articles = get_news_by_language(lang=lang, query=query, from_date=from_date)
-    return jsonify({"total": len(articles), "articles": articles})
+    # First, try to get from DB
+    cached = get_articles_from_db(lang=lang, from_date=from_date, query=query)
+
+    if cached:
+        return jsonify({"total": len(cached), "articles": cached, "source": "cached"})
+
+    # If no cache, fetch fresh
+    fresh_articles = get_news_by_language(lang=lang, query=query, from_date=from_date)
+
+    # Save to DB
+    save_articles(fresh_articles)
+
+    return jsonify({"total": len(fresh_articles), "articles": fresh_articles, "source": "fresh"})
 
 @app.route('/', methods=['GET'])
 def home():
