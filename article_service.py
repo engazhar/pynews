@@ -1,24 +1,32 @@
 from models import db, NewsArticle
+from urllib.parse import urlparse
+
 from datetime import datetime
 
+# --- NEW: URL Normalization Helper ---
+def normalize_url(url):
+    """Remove query parameters, fragments, and whitespace"""
+    if not url:
+        return ""
+    parsed = urlparse(url.strip())
+    clean = f"{parsed.scheme}://{parsed.netloc}{parsed.path}"
+    return clean.rstrip('/')
 
 def save_articles(articles):
-    """Save list of article dicts to DB (skip duplicates by URL)"""
     saved = []
     for art in articles:
-        url = art.get("url")
-        if not url:
+        raw_url = art.get("url")
+        if not raw_url:
             continue
+        url = normalize_url(raw_url)  # ← ADD THIS
 
-        # Check if already exists
         existing = NewsArticle.query.filter_by(url=url).first()
         if existing:
             saved.append(existing)
             continue
 
-        # Create new
         new_article = NewsArticle(
-            url=url,
+            url=url,  # ← use normalized URL
             title=art.get("title", "")[:500],
             description=art.get("description", ""),
             source=art.get("source", "")[:100],
